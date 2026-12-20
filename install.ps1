@@ -6,6 +6,7 @@
   irm https://raw.githubusercontent.com/janusinss/agy-saver/main/install.ps1 | iex
   .\install.ps1
   .\install.ps1 -Repatch
+  .\install.ps1 -RevertUi
   .\install.ps1 -Verify
   .\install.ps1 -Report
   .\install.ps1 -Uninstall
@@ -17,8 +18,10 @@ param(
   [switch]$SkipRg,
   [switch]$SkipCli,
   [switch]$SkipHeliumPatch,
+  [switch]$SkipCalmUi,
   [switch]$AutoWarm,
   [switch]$Repatch,
+  [switch]$RevertUi,
   [switch]$Verify,
   [switch]$Report,
   [switch]$Uninstall
@@ -52,7 +55,7 @@ function Get-SaverScript([string]$Name) {
 
 function Sync-SaverScripts {
   New-Item -ItemType Directory -Force -Path $SaverDir | Out-Null
-  foreach ($name in @("patch-helium.mjs", "verify.mjs", "savings-report.mjs")) {
+  foreach ($name in @("patch-helium.mjs", "patch-dashboard-ui.mjs", "verify.mjs", "savings-report.mjs")) {
     $localPath = if ($ScriptDir) { Join-Path $ScriptDir "scripts\$name" } else { "" }
     $dst = Join-Path $SaverDir $name
     if ($localPath -and (Test-Path -LiteralPath $localPath)) {
@@ -111,10 +114,20 @@ function Fetch-GitHubTag([string]$Repo, [string]$Tag, [string]$DestDir) {
 
 $NodeExe = Assert-NodeReady
 
+if ($RevertUi) {
+  Sync-SaverScripts
+  & $NodeExe (Join-Path $SaverDir "patch-dashboard-ui.mjs") --revert
+  exit $LASTEXITCODE
+}
+
 if ($Repatch) {
   Sync-SaverScripts
   & $NodeExe (Join-Path $SaverDir "patch-helium.mjs")
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  if (-not $SkipCalmUi) {
+    & $NodeExe (Join-Path $SaverDir "patch-dashboard-ui.mjs")
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  }
   exit 0
 }
 
@@ -174,7 +187,7 @@ try {
     }
   }
 
-  Write-Host "[agy-saver] 1/4 Installing stock agy-dart ($AgyDartTag) in no-read-hook + fast-eager mode..."
+  Write-Host "[agy-saver] 1/5 Installing stock agy-dart ($AgyDartTag) in no-read-hook + fast-eager mode..."
   $dartSrc = Fetch-GitHubTag "zou172866/Antigravity-agy-dart" $AgyDartTag (Join-Path $TempRoot "agy-dart")
   $dartInstallScript = Join-Path $dartSrc "scripts\install.mjs"
   $dartArgs = @($dartInstallScript, "install", "--mode", "no-read-hook", "--tool-loading", "fast-eager")
@@ -182,7 +195,7 @@ try {
   & $NodeExe @dartArgs
   if ($LASTEXITCODE -ne 0) { throw "agy-dart installer failed (exit $LASTEXITCODE)" }
 
-  Write-Host "[agy-saver] 2/4 Tuning ~/.agy-dart/config.json..."
+  Write-Host "[agy-saver] 2/5 Tuning ~/.agy-dart/config.json..."
   New-Item -ItemType Directory -Force -Path $DartDataDir | Out-Null
   $cfgPath = Join-Path $DartDataDir "config.json"
   $warmVal = if ($AutoWarm) { "true" } else { "false" }
@@ -201,13 +214,19 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "Failed to write $cfgPath" }
 
   if (-not $SkipHeliumPatch) {
-    Write-Host "[agy-saver] 3/4 Applying idempotent Gemini Helium profile overlay..."
+    Write-Host "[agy-saver] 3/5 Applying idempotent Gemini Helium profile overlay..."
     & $NodeExe (Join-Path $SaverDir "patch-helium.mjs")
     if ($LASTEXITCODE -ne 0) { throw "patch-helium.mjs failed (exit $LASTEXITCODE)" }
   }
 
+  if (-not $SkipCalmUi) {
+    Write-Host "[agy-saver] 4/5 Applying idempotent Calm UI dashboard overlay..."
+    & $NodeExe (Join-Path $SaverDir "patch-dashboard-ui.mjs")
+    if ($LASTEXITCODE -ne 0) { throw "patch-dashboard-ui.mjs failed (exit $LASTEXITCODE)" }
+  }
+
   if (-not $SkipCli) {
-    Write-Host "[agy-saver] 4/4 Installing standalone agy-fast ($AgyFastTag) CLI-only shims for /swarm workers..."
+    Write-Host "[agy-saver] 5/5 Installing standalone agy-fast ($AgyFastTag) CLI-only shims for /swarm workers..."
     $fastSrc = Fetch-GitHubTag "INK-Q/agy-fast" $AgyFastTag (Join-Path $TempRoot "agy-fast")
     New-Item -ItemType Directory -Force -Path $FastCliDir | Out-Null
     Copy-Item -LiteralPath (Join-Path $fastSrc "dist\mcp-server.mjs") -Destination (Join-Path $FastCliDir "mcp-server.mjs") -Force
