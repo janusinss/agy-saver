@@ -1,0 +1,28 @@
+{
+  "name": "agy-saver",
+  "version": "1.0.0",
+  "description": "Zero-fork Antigravity speed & token-saving bootstrap combining tuned agy-dart, Gemini Helium cache profiles, agy-fast CLI shims for /swarm workers, and an offline local savings report.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.16.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/janusinss/agy-saver.git"
+  },
+  "scripts": {
+    "repatch": "node scripts/patch-helium.mjs",
+    "verify": "node scripts/verify.mjs",
+    "report": "node scripts/savings-report.mjs",
+    "test": "node --test tests/smoke.test.mjs"
+  },
+  "keywords": [
+    "antigravity",
+    "agy-dart",
+    "agy-fast",
+    "prompt-caching",
+    "token-optimization",
+    "gemini-helium"
+  ]
+}
