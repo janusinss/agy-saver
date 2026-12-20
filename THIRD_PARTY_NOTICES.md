@@ -7,7 +7,7 @@
 ### 1. `zou172866/Antigravity-agy-dart` (MIT License)
 - **Repository**: https://github.com/zou172866/Antigravity-agy-dart
 - **Role**: Provides the Antigravity MCP plugin (`agy-dart_fast`, `agy-dart_context`), Aux Pane Context dashboard, opt-in manual/auto TTL cache warming, `/compact` recovery, idle wake-up guard, and Safety Monitor.
-- **How `agy-saver` uses it**: Downloads and installs the official upstream release unmodified (except the optional local `patch-helium.mjs` overlay adding `gemini-helium-*` window and rate profiles until upstream includes it), configures `--mode no-read-hook` and `--tool-loading fast-eager`, and sets `cliFilter: false`, `ttlKeepalive: false`, and `cacheWatchInlineAlerts: false` in `~/.agy-dart/config.json`.
+- **How `agy-saver` uses it**: Downloads and installs the official upstream release unmodified (except the optional local `patch-helium.mjs` overlay adding `gemini-helium-*` window and rate profiles until upstream includes it, and the optional local reversible `patch-dashboard-ui.mjs` Calm UI overlay on `index.html` and `ui/styles.css`), configures `--mode no-read-hook` and `--tool-loading fast-eager`, and sets `cliFilter: false`, `ttlKeepalive: false`, and `cacheWatchInlineAlerts: false` in `~/.agy-dart/config.json`.
 
 ### 2. `INK-Q/agy-fast` (MIT License)
 - **Repository**: https://github.com/INK-Q/agy-fast

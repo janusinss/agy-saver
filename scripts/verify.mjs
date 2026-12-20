@@ -2,7 +2,8 @@
 /**
  * Cold verification for an agy-saver installation.
  * Checks: Node/SQLite FTS5, tuned agy-dart hooks/config, Gemini Helium rates,
- * zero duplicate agy-fast plugin, ripgrep, and standalone agy-fast-mcp CLI shims.
+ * Calm UI dashboard overlay, ~/.agy-saver scripts, zero duplicate agy-fast plugin,
+ * ripgrep, and standalone agy-fast-mcp CLI shims.
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -12,11 +13,14 @@ import { pathToFileURL } from "node:url";
 
 const wantJson = process.argv.includes("--json");
 const skipCli = process.argv.includes("--skip-cli");
+const skipCalmUi = process.argv.includes("--skip-calm-ui");
 const home = os.homedir();
 const isWin = process.platform === "win32";
 
 const dartDir = path.join(home, ".gemini", "config", "plugins", "agy-dart");
+const dashboardDir = path.join(dartDir, "sidecars", "dashboard");
 const fastPluginDir = path.join(home, ".gemini", "config", "plugins", "agy-fast");
+const saverDir = path.join(home, ".agy-saver");
 const dartConfigPath = path.join(home, ".agy-dart", "config.json");
 const profilesPath = path.join(dartDir, "context", "lib", "cache", "profiles.js");
 const cliScriptPath = path.join(home, ".agy-fast-cli", "mcp-server.mjs");
@@ -94,11 +98,171 @@ function checkDartConfig() {
     return;
   }
   const cfg = JSON.parse(fs.readFileSync(dartConfigPath, "utf8"));
-  const ok = cfg.cliFilter === false && cfg.cacheWatchInlineAlerts === false;
+  const ok = cfg.toolLoading === "fast-eager" && cfg.cliFilter === false && cfg.cacheWatchInlineAlerts === false;
   record(
     "agy-dart-config",
     ok,
-    `cliFilter=${cfg.cliFilter}, ttlKeepalive=${cfg.ttlKeepalive}, cacheWatchInlineAlerts=${cfg.cacheWatchInlineAlerts}`
+    `toolLoading=${cfg.toolLoading}, cliFilter=${cfg.cliFilter}, ttlKeepalive=${cfg.ttlKeepalive}, cacheWatchInlineAlerts=${cfg.cacheWatchInlineAlerts}`
+  );
+}
+
+function countOccurrences(haystack, needle) {
+  let count = 0;
+  let pos = 0;
+  while ((pos = haystack.indexOf(needle, pos)) !== -1) {
+    count += 1;
+    pos += needle.length;
+  }
+  return count;
+}
+
+function splitTopLevelCommas(str) {
+  const parts = [];
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let cur = "";
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === "(") parenDepth += 1;
+    else if (ch === ")") parenDepth = Math.max(0, parenDepth - 1);
+    else if (ch === "[") bracketDepth += 1;
+    else if (ch === "]") bracketDepth = Math.max(0, bracketDepth - 1);
+    if (ch === "," && parenDepth === 0 && bracketDepth === 0) {
+      if (cur.trim()) parts.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) parts.push(cur.trim());
+  return parts;
+}
+
+function checkDynamicIslandScoping(cssBlock) {
+  const noComments = cssBlock.replace(/\/\*[\s\S]*?\*\//g, "");
+  const headers = [];
+  let buf = "";
+  for (let i = 0; i < noComments.length; i++) {
+    const ch = noComments[i];
+    if (ch === "{") {
+      const header = buf.trim().replace(/\s+/g, " ");
+      buf = "";
+      if (header && !header.startsWith("@media")) {
+        headers.push(header);
+      }
+    } else if (ch === "}") {
+      buf = "";
+    } else {
+      buf += ch;
+    }
+  }
+  const unscoped = [];
+  for (const selectorList of headers) {
+    const parts = splitTopLevelCommas(selectorList);
+    for (const sel of parts) {
+      const isIslandScoped = sel.includes('html[data-calm]:not([data-frameless="1"]):not([data-popout="1"])');
+      const isIslandToggleHide =
+        sel === 'html[data-frameless="1"] #agy-saver-tools-toggle' ||
+        sel === 'html[data-popout="1"] #agy-saver-tools-toggle' ||
+        sel === 'html:not([data-calm]) #agy-saver-tools-toggle';
+      if (!isIslandScoped && !isIslandToggleHide) {
+        unscoped.push(sel);
+      }
+    }
+  }
+  return unscoped;
+}
+
+function checkCalmUiOverlay() {
+  if (skipCalmUi) {
+    record("calm-ui-overlay", true, "skipped via --skip-calm-ui", "optional");
+    return;
+  }
+  const htmlPath = path.join(dashboardDir, "index.html");
+  const cssPath = path.join(dashboardDir, "ui", "styles.css");
+  if (!fs.existsSync(htmlPath) || !fs.existsSync(cssPath)) {
+    record("calm-ui-overlay", false, `Missing dashboard file(s) at ${dashboardDir}`);
+    return;
+  }
+  const html = fs.readFileSync(htmlPath, "utf8");
+  const css = fs.readFileSync(cssPath, "utf8");
+  const issues = [];
+
+  const htmlMarkers = [
+    ["calm-init:start", 1],
+    ["calm-init:end", 1],
+    ["calm-btn:start", 1],
+    ["calm-btn:end", 1],
+    ["calm-script:start", 1],
+    ["calm-script:end", 1],
+    ['data-agy-saver-collapsed="1"', 2]
+  ];
+  for (const [marker, expected] of htmlMarkers) {
+    const got = countOccurrences(html, marker);
+    if (got !== expected) issues.push(`index.html ${marker}=${got} (expected ${expected})`);
+  }
+  if (!html.includes('id="agy-saver-tools-toggle"')) {
+    issues.push("missing #agy-saver-tools-toggle");
+  }
+
+  const cssStartMarker = "/* === agy-saver:calm-ui:start === */";
+  const cssEndMarker = "/* === agy-saver:calm-ui:end === */";
+  const cssStartCount = countOccurrences(css, cssStartMarker);
+  const cssEndCount = countOccurrences(css, cssEndMarker);
+  if (cssStartCount !== 1 || cssEndCount !== 1) {
+    issues.push(`styles.css calm-ui markers=${cssStartCount}/${cssEndCount} (expected 1/1)`);
+  } else {
+    const sIdx = css.indexOf(cssStartMarker);
+    const eIdx = css.indexOf(cssEndMarker, sIdx);
+    const cssBlock = eIdx > sIdx ? css.slice(sIdx + cssStartMarker.length, eIdx) : "";
+    const requiredSelectors = [
+      "#kv-global-keepalive-group",
+      "#purge-btn",
+      "#vacuum-btn",
+      "#auto-update-install-btn",
+      "#toggle-cli-filter-btn"
+    ];
+    for (const sel of requiredSelectors) {
+      if (!cssBlock.includes(sel)) issues.push(`missing hazard-hide selector ${sel}`);
+    }
+    const unscoped = checkDynamicIslandScoping(cssBlock);
+    if (unscoped.length > 0) {
+      issues.push(`unscoped CSS selector(s): ${unscoped.slice(0, 3).join("; ")}`);
+    }
+  }
+
+  const untouched = [
+    path.join(dashboardDir, "ui", "app.js"),
+    path.join(dashboardDir, "ui", "i18n.js"),
+    path.join(dashboardDir, "server.mjs"),
+    path.join(dartDir, ".agy-dart-runtime.json")
+  ];
+  for (const filePath of untouched) {
+    if (!fs.existsSync(filePath)) continue;
+    const raw = fs.readFileSync(filePath, "utf8");
+    if (raw.includes("agy-saver")) {
+      issues.push(`unexpected agy-saver mutation in ${path.basename(filePath)}`);
+    }
+  }
+
+  record(
+    "calm-ui-overlay",
+    issues.length === 0,
+    issues.length === 0
+      ? "markers 1/1, collapsed=2, hazard-hide & Dynamic Island scoping OK, app.js/i18n.js/server.mjs/runtime clean"
+      : issues.join("; ")
+  );
+}
+
+function checkSaverScripts() {
+  const required = ["patch-helium.mjs", "patch-dashboard-ui.mjs", "verify.mjs", "savings-report.mjs"];
+  const missing = required.filter((name) => !fs.existsSync(path.join(saverDir, name)));
+  record(
+    "agy-saver-scripts",
+    missing.length === 0,
+    missing.length === 0
+      ? `${required.length}/${required.length} scripts present in ${saverDir}`
+      : `Missing in ${saverDir}: ${missing.join(", ")}`
   );
 }
 
@@ -208,6 +372,8 @@ async function main() {
   checkAgyDartInstall();
   checkDartConfig();
   await checkHeliumProfile();
+  checkCalmUiOverlay();
+  checkSaverScripts();
   checkNoDuplicatePlugin();
   checkRipgrep();
   checkCliShims();

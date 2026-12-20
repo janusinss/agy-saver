@@ -108,6 +108,262 @@ test("patch-helium.mjs patches cleanly, is idempotent, and fails closed on missi
       encoding: "utf8"
     });
     assert.equal(runBad.status, 1);
+
+    const mismatch = path.join(tmp, "mismatch.mjs");
+    const mismatchOriginal = FIXTURE_PROFILES_JS.replace(
+      "return { ...matched, ...r };",
+      "return { ...matched, ...r, windowTokens: 123 };"
+    );
+    fs.writeFileSync(mismatch, mismatchOriginal, "utf8");
+    const runRollback = spawnSync(process.execPath, [script], {
+      env: { ...process.env, AGY_DART_PROFILES_JS: mismatch },
+      encoding: "utf8"
+    });
+    assert.equal(runRollback.status, 1);
+    assert.match(runRollback.stderr, /rolled back/i);
+    assert.equal(fs.readFileSync(mismatch, "utf8"), mismatchOriginal);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+function makeDashboardFixture(eol = "\n", trailingEol = true) {
+  const html = [
+    "<!doctype html>",
+    '<html lang="en">',
+    "<head>",
+    '  <link rel="stylesheet" href="/ui/styles.css" />',
+    '  <script data-theme-init src="/ui/theme-init.js"></script>',
+    "</head>",
+    "<body>",
+    '  <div class="shell">',
+    '    <header class="topbar">',
+    '      <div class="topbar-row">',
+    '        <div class="brand-group"><span class="app-title">agy-dart</span></div>',
+    '        <span class="section-jump-strip" data-section-jump-strip role="navigation"></span>',
+    "      </div>",
+    "    </header>",
+    '    <details id="exempt-accordion" class="accordion-band" open><summary>Exemptions</summary></details>',
+    '    <details id="gates-health-accordion" class="accordion-band" open><summary>Gates</summary></details>',
+    "  </div>",
+    "</body>",
+    "</html>"
+  ].join(eol) + (trailingEol ? eol : "");
+
+  const css = [
+    ":root { --bg-canvas: #ffffff; }",
+    ".hidden { display: none !important; }"
+  ].join(eol) + (trailingEol ? eol : "");
+
+  return { html, css };
+}
+
+function countOccurrences(haystack, needle) {
+  let count = 0;
+  let pos = 0;
+  while ((pos = haystack.indexOf(needle, pos)) !== -1) {
+    count += 1;
+    pos += needle.length;
+  }
+  return count;
+}
+
+function splitTopLevelCommas(str) {
+  const parts = [];
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let cur = "";
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === "(") parenDepth += 1;
+    else if (ch === ")") parenDepth = Math.max(0, parenDepth - 1);
+    else if (ch === "[") bracketDepth += 1;
+    else if (ch === "]") bracketDepth = Math.max(0, bracketDepth - 1);
+    if (ch === "," && parenDepth === 0 && bracketDepth === 0) {
+      if (cur.trim()) parts.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) parts.push(cur.trim());
+  return parts;
+}
+
+function writeDashboard(dir, html, css) {
+  fs.mkdirSync(path.join(dir, "ui"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "index.html"), html, "utf8");
+  fs.writeFileSync(path.join(dir, "ui", "styles.css"), css, "utf8");
+}
+
+test("patch-dashboard-ui.mjs applies idempotently, preserves Dynamic Island, reverts byte-for-byte, and fails closed", () => {
+  const script = path.resolve("scripts/patch-dashboard-ui.mjs");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-saver-ui-test-"));
+  const sentinelDir = path.join(tmp, "never-touch");
+  const baseEnv = { ...process.env, AGY_DART_DASHBOARD_DIR: sentinelDir };
+
+  try {
+    // 1) Round-trip byte-exact apply, double-apply idempotency, and --revert across LF, CRLF, and no-trailing-EOF
+    const cases = [
+      { name: "lf", eol: "\n", trailingEol: true },
+      { name: "crlf", eol: "\r\n", trailingEol: true },
+      { name: "lf-no-eof", eol: "\n", trailingEol: false },
+      { name: "crlf-no-eof", eol: "\r\n", trailingEol: false }
+    ];
+    for (const tc of cases) {
+      const dir = path.join(tmp, tc.name);
+      const { html, css } = makeDashboardFixture(tc.eol, tc.trailingEol);
+      writeDashboard(dir, html, css);
+
+      const apply1 = spawnSync(process.execPath, [script, "--dir", dir], { env: baseEnv, encoding: "utf8" });
+      assert.equal(apply1.status, 0, `${tc.name} apply1 stderr: ${apply1.stderr}`);
+      assert.match(apply1.stdout, /patched: index\.html \(updated\), ui\/styles\.css \(updated\)/);
+
+      const patchedHtml = fs.readFileSync(path.join(dir, "index.html"), "utf8");
+      const patchedCss = fs.readFileSync(path.join(dir, "ui", "styles.css"), "utf8");
+
+      const apply2 = spawnSync(process.execPath, [script, "--dir", dir], { env: baseEnv, encoding: "utf8" });
+      assert.equal(apply2.status, 0, `${tc.name} apply2 stderr: ${apply2.stderr}`);
+      assert.match(apply2.stdout, /patched: index\.html \(unchanged\), ui\/styles\.css \(unchanged\)/);
+      assert.equal(fs.readFileSync(path.join(dir, "index.html"), "utf8"), patchedHtml);
+      assert.equal(fs.readFileSync(path.join(dir, "ui", "styles.css"), "utf8"), patchedCss);
+
+      if (tc.name === "lf") {
+        // Marker & collapsed accordion counts
+        for (const m of [
+          "calm-init:start",
+          "calm-init:end",
+          "calm-btn:start",
+          "calm-btn:end",
+          "calm-script:start",
+          "calm-script:end"
+        ]) {
+          assert.equal(countOccurrences(patchedHtml, m), 1, `expected ${m} once`);
+        }
+        assert.equal(countOccurrences(patchedHtml, 'data-agy-saver-collapsed="1"'), 2);
+        assert.match(
+          patchedHtml,
+          /aria-controls="savings-breakdown-card search-inspector-card exempt-accordion gates-health-accordion"/
+        );
+        assert.match(patchedHtml, /wmTxt==='--'\|\|wmTxt===''/);
+        assert.match(patchedHtml, /tkTxt==='--'\|\|tkTxt===''/);
+
+        const cssStart = "/* === agy-saver:calm-ui:start === */";
+        const cssEnd = "/* === agy-saver:calm-ui:end === */";
+        assert.equal(countOccurrences(patchedCss, cssStart), 1);
+        assert.equal(countOccurrences(patchedCss, cssEnd), 1);
+
+        const sIdx = patchedCss.indexOf(cssStart);
+        const eIdx = patchedCss.indexOf(cssEnd, sIdx);
+        const overlayCss = patchedCss.slice(sIdx + cssStart.length, eIdx);
+
+        // Hazard-hide selectors
+        for (const sel of [
+          "#version-check-btn",
+          "#auto-update-install-btn",
+          "#update-source-fold",
+          "#kv-global-keepalive-group",
+          "#purge-btn",
+          "#vacuum-btn",
+          "#toggle-cli-filter-btn",
+          "#remote-notify-details",
+          'button[onclick="resetExemptions()"]',
+          '#category-toggles button[data-cat="code"]'
+        ]) {
+          assert.ok(overlayCss.includes(sel), `missing hazard-hide selector: ${sel}`);
+        }
+
+        // Dead CSS pruned + single .hidden rule + accurate 5-row comments
+        for (const dead of [
+          ".update-source-menu",
+          ".rn-details",
+          ".rn-body",
+          ".rn-field-label",
+          ".rn-title",
+          '[data-calm="advanced"] #version-check-btn',
+          '[data-calm="advanced"] #update-source-fold summary'
+        ]) {
+          assert.ok(!overlayCss.includes(dead), `dead CSS should be pruned: ${dead}`);
+        }
+        assert.ok(overlayCss.includes(".appearance-menu-popover"));
+        assert.equal(countOccurrences(overlayCss, ".hidden {\n  display: none !important;\n}"), 1);
+        assert.match(overlayCss, /Hides 5 dense live telemetry rows/);
+        assert.match(overlayCss, /\+ 5 de-slopped rows/);
+
+        // Dynamic Island scoping check across every rule in overlayCss
+        const noComments = overlayCss.replace(/\/\*[\s\S]*?\*\//g, "");
+        let buf = "";
+        for (let i = 0; i < noComments.length; i++) {
+          const ch = noComments[i];
+          if (ch === "{") {
+            const hdr = buf.trim().replace(/\s+/g, " ");
+            buf = "";
+            if (hdr && !hdr.startsWith("@media")) {
+              for (const sel of splitTopLevelCommas(hdr)) {
+                const scoped =
+                  sel.includes('html[data-calm]:not([data-frameless="1"]):not([data-popout="1"])') ||
+                  sel === 'html[data-frameless="1"] #agy-saver-tools-toggle' ||
+                  sel === 'html[data-popout="1"] #agy-saver-tools-toggle' ||
+                  sel === 'html:not([data-calm]) #agy-saver-tools-toggle';
+                assert.ok(scoped, `unscoped selector leaked into Dynamic Island: ${sel}`);
+              }
+            }
+          } else if (ch === "}") {
+            buf = "";
+          } else {
+            buf += ch;
+          }
+        }
+      }
+
+      const revert1 = spawnSync(process.execPath, [script, "--revert", "--dir", dir], { env: baseEnv, encoding: "utf8" });
+      assert.equal(revert1.status, 0, `${tc.name} revert1 stderr: ${revert1.stderr}`);
+      assert.equal(fs.readFileSync(path.join(dir, "index.html"), "utf8"), html, `${tc.name} HTML revert mismatch`);
+      assert.equal(fs.readFileSync(path.join(dir, "ui", "styles.css"), "utf8"), css, `${tc.name} CSS revert mismatch`);
+    }
+
+    // 2) Missing anchor fails closed (leaves files unchanged)
+    const missingAnchorDir = path.join(tmp, "missing-anchor");
+    const brokenHtml = "<!doctype html><html><head></head><body><p>no nav</p></body></html>\n";
+    const stockCss = ":root { color: black; }\n";
+    writeDashboard(missingAnchorDir, brokenHtml, stockCss);
+    const badAnchor = spawnSync(process.execPath, [script, "--dir", missingAnchorDir], { env: baseEnv, encoding: "utf8" });
+    assert.equal(badAnchor.status, 1);
+    assert.match(badAnchor.stderr, /section-jump-strip/);
+    assert.equal(fs.readFileSync(path.join(missingAnchorDir, "index.html"), "utf8"), brokenHtml);
+    assert.equal(fs.readFileSync(path.join(missingAnchorDir, "ui", "styles.css"), "utf8"), stockCss);
+
+    // 3) Unknown flag and missing/invalid --dir value fail closed
+    const badFlag = spawnSync(process.execPath, [script, "--revertt"], { env: baseEnv, encoding: "utf8" });
+    assert.equal(badFlag.status, 1);
+    assert.match(badFlag.stderr, /Unknown flag/);
+
+    const missingDir = spawnSync(process.execPath, [script, "--dir"], { env: baseEnv, encoding: "utf8" });
+    assert.equal(missingDir.status, 1);
+    assert.match(missingDir.stderr, /Missing or invalid value for --dir/);
+
+    const flagAsDir = spawnSync(process.execPath, [script, "--dir", "--revert"], { env: baseEnv, encoding: "utf8" });
+    assert.equal(flagAsDir.status, 1);
+    assert.match(flagAsDir.stderr, /Missing or invalid value for --dir/);
+
+    // 4) Non-regular file / symlink guard fails closed
+    const nonRegDir = path.join(tmp, "non-regular");
+    fs.mkdirSync(path.join(nonRegDir, "ui"), { recursive: true });
+    fs.writeFileSync(path.join(nonRegDir, "ui", "styles.css"), stockCss, "utf8");
+    const realHtml = path.join(tmp, "real-index.html");
+    fs.writeFileSync(realHtml, makeDashboardFixture().html, "utf8");
+    const htmlSlot = path.join(nonRegDir, "index.html");
+    let usedSymlink = false;
+    try {
+      fs.symlinkSync(realHtml, htmlSlot, "file");
+      usedSymlink = true;
+    } catch {
+      // Unprivileged Windows may disallow file symlinks; fall back to a directory entry
+      fs.mkdirSync(htmlSlot);
+    }
+    const nonRegRun = spawnSync(process.execPath, [script, "--dir", nonRegDir], { env: baseEnv, encoding: "utf8" });
+    assert.equal(nonRegRun.status, 1, `expected refusal (symlink=${usedSymlink})`);
+    assert.match(nonRegRun.stderr, /Refusing to modify non-regular or symlinked file/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

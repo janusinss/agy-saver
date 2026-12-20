@@ -17,6 +17,7 @@ param(
   [switch]$LatestDart,
   [switch]$SkipRg,
   [switch]$SkipCli,
+  [Alias("SkipHelium")]
   [switch]$SkipHeliumPatch,
   [switch]$SkipCalmUi,
   [switch]$AutoWarm,
@@ -39,19 +40,6 @@ $DartDataDir = Join-Path $HomeDir ".agy-dart"
 $DartPluginDir = Join-Path $HomeDir ".gemini\config\plugins\agy-dart"
 $FastCliDir = Join-Path $HomeDir ".agy-fast-cli"
 $LocalBinDir = Join-Path $HomeDir ".local\bin"
-
-function Get-SaverScript([string]$Name) {
-  $localPath = if ($ScriptDir) { Join-Path $ScriptDir "scripts\$Name" } else { "" }
-  if ($localPath -and (Test-Path -LiteralPath $localPath)) {
-    return $localPath
-  }
-  New-Item -ItemType Directory -Force -Path $SaverDir | Out-Null
-  $dst = Join-Path $SaverDir $Name
-  if (-not (Test-Path -LiteralPath $dst)) {
-    Invoke-WebRequest -Uri "$SaverRawBase/scripts/$Name" -OutFile $dst -UseBasicParsing
-  }
-  return $dst
-}
 
 function Sync-SaverScripts {
   New-Item -ItemType Directory -Force -Path $SaverDir | Out-Null
@@ -122,8 +110,10 @@ if ($RevertUi) {
 
 if ($Repatch) {
   Sync-SaverScripts
-  & $NodeExe (Join-Path $SaverDir "patch-helium.mjs")
-  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  if (-not $SkipHeliumPatch) {
+    & $NodeExe (Join-Path $SaverDir "patch-helium.mjs")
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  }
   if (-not $SkipCalmUi) {
     & $NodeExe (Join-Path $SaverDir "patch-dashboard-ui.mjs")
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -132,21 +122,35 @@ if ($Repatch) {
 }
 
 if ($Verify) {
-  $vScript = Get-SaverScript "verify.mjs"
-  $vArgs = @("--no-warnings=ExperimentalWarning", $vScript)
+  Sync-SaverScripts
+  $vArgs = @("--no-warnings=ExperimentalWarning", (Join-Path $SaverDir "verify.mjs"))
   if ($SkipCli) { $vArgs += "--skip-cli" }
+  if ($SkipCalmUi) { $vArgs += "--skip-calm-ui" }
   & $NodeExe @vArgs
   exit $LASTEXITCODE
 }
 
 if ($Report) {
-  $rScript = Get-SaverScript "savings-report.mjs"
+  Sync-SaverScripts
+  $rScript = Join-Path $SaverDir "savings-report.mjs"
   & $NodeExe $rScript
   exit $LASTEXITCODE
 }
 
 if ($Uninstall) {
   Write-Host "[agy-saver] Uninstalling agy-saver stack..."
+  $uiPatcher = Join-Path $SaverDir "patch-dashboard-ui.mjs"
+  $dashboardDir = Join-Path $DartPluginDir "sidecars\dashboard"
+  if ((Test-Path -LiteralPath $uiPatcher) -and (Test-Path -LiteralPath $dashboardDir)) {
+    try {
+      & $NodeExe $uiPatcher --revert
+      if ($LASTEXITCODE -ne 0) {
+        Write-Host "[agy-saver] Calm UI revert exited with code $LASTEXITCODE; continuing uninstall."
+      }
+    } catch {
+      Write-Host "[agy-saver] Calm UI revert skipped: $($_.Exception.Message)"
+    }
+  }
   $dartInstaller = Join-Path $DartPluginDir "scripts\install.mjs"
   if (Test-Path -LiteralPath $dartInstaller) {
     & $NodeExe $dartInstaller uninstall
@@ -265,6 +269,7 @@ try {
   Write-Host "[agy-saver] Running cold verification..."
   $verifyArgs = @("--no-warnings=ExperimentalWarning", (Join-Path $SaverDir "verify.mjs"))
   if ($SkipCli) { $verifyArgs += "--skip-cli" }
+  if ($SkipCalmUi) { $verifyArgs += "--skip-calm-ui" }
   & $NodeExe @verifyArgs
   if ($LASTEXITCODE -ne 0) { throw "Verification failed (exit $LASTEXITCODE)" }
 

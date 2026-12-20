@@ -15,6 +15,7 @@ jobs:
       - name: Syntax checks
         run: |
           node --check scripts/patch-helium.mjs
+          node --check scripts/patch-dashboard-ui.mjs
           node --check scripts/verify.mjs
           node --check scripts/savings-report.mjs
           node --check tests/smoke.test.mjs

@@ -12,7 +12,9 @@
     "url": "https://github.com/janusinss/agy-saver.git"
   },
   "scripts": {
-    "repatch": "node scripts/patch-helium.mjs",
+    "repatch": "node scripts/patch-helium.mjs && node scripts/patch-dashboard-ui.mjs",
+    "repatch:ui": "node scripts/patch-dashboard-ui.mjs",
+    "revert-ui": "node scripts/patch-dashboard-ui.mjs --revert",
     "verify": "node scripts/verify.mjs",
     "report": "node scripts/savings-report.mjs",
     "test": "node --test tests/smoke.test.mjs"

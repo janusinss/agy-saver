@@ -47,6 +47,21 @@ async function importFresh(filePath) {
   return import(url);
 }
 
+function writeAtomic(filePath, content) {
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+  try {
+    fs.writeFileSync(tmpPath, content, "utf8");
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore temp cleanup failure
+    }
+    throw err;
+  }
+}
+
 async function main() {
   if (!fs.existsSync(TARGET)) {
     console.error(`[patch-helium] Target not found: ${TARGET}`);
@@ -68,7 +83,8 @@ async function main() {
     // Fall through to anchor patch if direct pre-import fails on minimal test fixtures
   }
 
-  let src = fs.readFileSync(TARGET, "utf8");
+  const originalSrc = fs.readFileSync(TARGET, "utf8");
+  let src = originalSrc;
   const eol = src.includes("\r\n") ? "\r\n" : "\n";
 
   const PATCH_CHECKS = [
@@ -144,18 +160,24 @@ async function main() {
     process.exit(0);
   }
 
-  const tmpPath = `${TARGET}.tmp.${process.pid}.${Date.now()}`;
-  fs.writeFileSync(tmpPath, src, "utf8");
-  fs.renameSync(tmpPath, TARGET);
+  writeAtomic(TARGET, src);
 
   try {
     const afterMod = await importFresh(TARGET);
     if (typeof afterMod?.resolveModelProfile === "function" && !isHeliumSupported(afterMod)) {
-      console.error("[patch-helium] Post-patch verification failed for gemini-helium-*");
+      writeAtomic(TARGET, originalSrc);
+      console.error("[patch-helium] Post-patch verification failed for gemini-helium-*; rolled back original file");
       process.exit(1);
     }
   } catch (err) {
-    console.error(`[patch-helium] Post-patch import failed: ${err?.message || err}`);
+    try {
+      writeAtomic(TARGET, originalSrc);
+      console.error(`[patch-helium] Post-patch import failed: ${err?.message || err}; rolled back original file`);
+    } catch (rollbackErr) {
+      console.error(
+        `[patch-helium] Post-patch import failed: ${err?.message || err}; rollback also failed: ${rollbackErr?.message || rollbackErr}`
+      );
+    }
     process.exit(1);
   }
 

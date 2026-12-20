@@ -34,8 +34,14 @@ while [ $# -gt 0 ]; do
     --skip-calm-ui) SKIP_CALM_UI=1 ;;
     --auto-warm) AUTO_WARM=1 ;;
     --latest-dart) LATEST_DART=1 ;;
-    --dart-tag) shift; AGY_DART_TAG="$1" ;;
-    --fast-tag) shift; AGY_FAST_TAG="$1" ;;
+    --dart-tag)
+      if [ $# -lt 2 ] || [ -z "$2" ]; then echo "Missing value for --dart-tag" >&2; exit 1; fi
+      shift; AGY_DART_TAG="$1"
+      ;;
+    --fast-tag)
+      if [ $# -lt 2 ] || [ -z "$2" ]; then echo "Missing value for --fast-tag" >&2; exit 1; fi
+      shift; AGY_FAST_TAG="$1"
+      ;;
     *) echo "Unknown flag: $1" >&2; exit 2 ;;
   esac
   shift
@@ -81,7 +87,9 @@ fi
 
 if [ "$ACTION" = "repatch" ]; then
   sync_scripts
-  "$NODE_BIN" "$SAVER_DIR/patch-helium.mjs"
+  if [ "$SKIP_HELIUM" -eq 0 ]; then
+    "$NODE_BIN" "$SAVER_DIR/patch-helium.mjs"
+  fi
   if [ "$SKIP_CALM_UI" -eq 0 ]; then
     exec "$NODE_BIN" "$SAVER_DIR/patch-dashboard-ui.mjs"
   fi
@@ -90,10 +98,10 @@ fi
 
 if [ "$ACTION" = "verify" ]; then
   sync_scripts
-  if [ "$SKIP_CLI" -eq 1 ]; then
-    exec "$NODE_BIN" --no-warnings=ExperimentalWarning "$SAVER_DIR/verify.mjs" --skip-cli
-  fi
-  exec "$NODE_BIN" --no-warnings=ExperimentalWarning "$SAVER_DIR/verify.mjs"
+  set -- --no-warnings=ExperimentalWarning "$SAVER_DIR/verify.mjs"
+  if [ "$SKIP_CLI" -eq 1 ]; then set -- "$@" --skip-cli; fi
+  if [ "$SKIP_CALM_UI" -eq 1 ]; then set -- "$@" --skip-calm-ui; fi
+  exec "$NODE_BIN" "$@"
 fi
 
 if [ "$ACTION" = "report" ]; then
@@ -103,6 +111,9 @@ fi
 
 if [ "$ACTION" = "uninstall" ]; then
   echo "[agy-saver] Uninstalling agy-saver stack..."
+  if [ -f "$SAVER_DIR/patch-dashboard-ui.mjs" ] && [ -d "$DART_PLUGIN_DIR/sidecars/dashboard" ]; then
+    "$NODE_BIN" "$SAVER_DIR/patch-dashboard-ui.mjs" --revert || true
+  fi
   if [ -f "$DART_PLUGIN_DIR/scripts/install.mjs" ]; then
     "$NODE_BIN" "$DART_PLUGIN_DIR/scripts/install.mjs" uninstall || true
   fi
@@ -169,11 +180,10 @@ fi
 
 echo ""
 echo "[agy-saver] Running cold verification..."
-if [ "$SKIP_CLI" -eq 1 ]; then
-  "$NODE_BIN" --no-warnings=ExperimentalWarning "$SAVER_DIR/verify.mjs" --skip-cli
-else
-  "$NODE_BIN" --no-warnings=ExperimentalWarning "$SAVER_DIR/verify.mjs"
-fi
+set -- --no-warnings=ExperimentalWarning "$SAVER_DIR/verify.mjs"
+if [ "$SKIP_CLI" -eq 1 ]; then set -- "$@" --skip-cli; fi
+if [ "$SKIP_CALM_UI" -eq 1 ]; then set -- "$@" --skip-calm-ui; fi
+"$NODE_BIN" "$@"
 
 echo ""
 echo "[agy-saver] Done! Reload Antigravity and open a new chat."
