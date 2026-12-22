@@ -14,6 +14,7 @@ import { pathToFileURL } from "node:url";
 const wantJson = process.argv.includes("--json");
 const skipCli = process.argv.includes("--skip-cli");
 const skipCalmUi = process.argv.includes("--skip-calm-ui");
+const skipDiagnostics = process.argv.includes("--skip-diagnostics");
 const home = os.homedir();
 const isWin = process.platform === "win32";
 
@@ -255,7 +256,13 @@ function checkCalmUiOverlay() {
 }
 
 function checkSaverScripts() {
-  const required = ["patch-helium.mjs", "patch-dashboard-ui.mjs", "verify.mjs", "savings-report.mjs"];
+  const required = [
+    "patch-helium.mjs",
+    "patch-diagnostics.mjs",
+    "patch-dashboard-ui.mjs",
+    "verify.mjs",
+    "savings-report.mjs"
+  ];
   const missing = required.filter((name) => !fs.existsSync(path.join(saverDir, name)));
   record(
     "agy-saver-scripts",
@@ -263,6 +270,77 @@ function checkSaverScripts() {
     missing.length === 0
       ? `${required.length}/${required.length} scripts present in ${saverDir}`
       : `Missing in ${saverDir}: ${missing.join(", ")}`
+  );
+}
+
+async function checkDiagnosticsOverlay() {
+  if (skipDiagnostics) {
+    record("diagnostics-overlay", true, "skipped via --skip-diagnostics", "optional");
+    return;
+  }
+  const issues = [];
+  const filterPath = path.join(dartDir, "hooks", "filter-rules.mjs");
+  const analyzerPath = path.join(dartDir, "context", "lib", "cache-analyzer.js");
+  const symbolChecks = [
+    [path.join(dartDir, "fast", "mcp-server.mjs"), "checkFailureBody"],
+    [path.join(dartDir, "hooks", "post-tool-use.mjs"), "extractDiagnosticFailureText"],
+    [path.join(dartDir, "hooks", "pre-invocation.mjs"), 'resetReason === "ttl_expired"'],
+    [path.join(dashboardDir, "server.mjs"), "createResetLoopWatch"],
+    [path.join(dashboardDir, "ui", "app.js"), "checkMatchesFileClient"]
+  ];
+
+  for (const [filePath, marker] of symbolChecks) {
+    if (!fs.existsSync(filePath)) {
+      issues.push(`missing ${path.basename(filePath)}`);
+      continue;
+    }
+    const raw = fs.readFileSync(filePath, "utf8");
+    if (!raw.includes(marker)) {
+      issues.push(`${path.basename(filePath)} missing ${marker}`);
+    }
+  }
+
+  try {
+    const filterMod = await import(`${pathToFileURL(filterPath).href}?v=${Date.now()}_vf`);
+    if (typeof filterMod.extractDiagnosticFailureText !== "function") {
+      issues.push("filter-rules.mjs missing extractDiagnosticFailureText");
+    } else {
+      const dirRes = filterMod.extractDiagnosticFailureText("", "lib\nnode_modules\nSKILL.md\nrun.js\n");
+      const errRes = filterMod.extractDiagnosticFailureText("AssertionError: expected 200", "lib\nnode_modules\nSKILL.md\n");
+      if (dirRes !== "" || !errRes.includes("AssertionError")) {
+        issues.push("extractDiagnosticFailureText behavioral check failed");
+      }
+    }
+  } catch (err) {
+    issues.push(`filter-rules.mjs import error: ${err?.message || err}`);
+  }
+
+  try {
+    const analyzerMod = await import(`${pathToFileURL(analyzerPath).href}?v=${Date.now()}_va`);
+    if (
+      typeof analyzerMod.checkMatchesTargetFile !== "function" ||
+      typeof analyzerMod.createResetLoopWatch !== "function"
+    ) {
+      issues.push("cache-analyzer.js missing oscillation/reset exports");
+    } else {
+      const matchOk =
+        analyzerMod.checkMatchesTargetFile({ files: ["tests/test_implementation_app.py"] }, "tests/test_implementation_app.py") &&
+        !analyzerMod.checkMatchesTargetFile({ files: ["download-site/deployment.md"] }, "tests/test_implementation_app.py");
+      const resetOk = analyzerMod.createResetLoopWatch("ttl_expired")?.editFailOscillations === 0;
+      if (!matchOk || !resetOk) {
+        issues.push("cache-analyzer.js oscillation/TTL behavioral check failed");
+      }
+    }
+  } catch (err) {
+    issues.push(`cache-analyzer.js import error: ${err?.message || err}`);
+  }
+
+  record(
+    "diagnostics-overlay",
+    issues.length === 0,
+    issues.length === 0
+      ? "oscillation file binding, exit-1 stderr capture (0 dir leaks), and TTL idle reset verified"
+      : issues.join("; ")
   );
 }
 
@@ -372,6 +450,7 @@ async function main() {
   checkAgyDartInstall();
   checkDartConfig();
   await checkHeliumProfile();
+  await checkDiagnosticsOverlay();
   checkCalmUiOverlay();
   checkSaverScripts();
   checkNoDuplicatePlugin();

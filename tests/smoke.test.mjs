@@ -441,3 +441,426 @@ test("savings-report.mjs computes cache hit rate, idle misses, and duplicate rea
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+function makeDiagnosticsFixtureTree(root, eol = "\n") {
+  const write = (rel, lines) => {
+    const abs = path.join(root, ...rel.split("/"));
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, lines.join(eol) + eol, "utf8");
+  };
+
+  write("hooks/filter-rules.mjs", [
+    'const stripAnsiAndProgress = (s) => String(s || "").replace(/\\x1b\\[[0-9;]*m/g, "");',
+    "const truncateUtf8Safe = (s, n) => String(s || \"\").slice(0, n);",
+    "const isPassingNoiseLine = (l) => /^PASS\\b/i.test(l);",
+    "const isFailureAnchorLine = (l) => /\\b(?:AssertionError|Traceback|Error:|FAIL)\\b/i.test(l);",
+    "export function extractFailureExcerpt(text) {",
+    '  const lines = String(text || "").split(/\\r?\\n/).filter((l) => isFailureAnchorLine(l));',
+    '  const result = lines.slice(0, 5).join("\\n");',
+    "  return result;",
+    "}",
+    "",
+    "const projectRulesCache = new Map();"
+  ]);
+
+  write("fast/mcp-server.mjs", [
+    "async function recordFastSavingsEvent({ telemetry, returnedBytes, claimFingerprint, directConvId, rootSid }) {",
+    "  const a = {",
+    "      ok: telemetry.ok ?? 1,",
+    "      bytes: telemetry.rawBytes,",
+    '      body: "",',
+    "      sandboxBytes: telemetry.rawBytes,",
+    "      returnedBytes,",
+    "      claimFingerprint,",
+    "      claimedConv: directConvId || rootSid",
+    "  };",
+    "  const b = ({",
+    "    ok: telemetry.ok ?? 1,",
+    "    bytes: telemetry.rawBytes,",
+    '    body: "",',
+    "    sandboxBytes: telemetry.rawBytes,",
+    "    returnedBytes,",
+    "    claimFingerprint",
+    "  });",
+    "  return [a, b];",
+    "}",
+    "async function runChecks(outcomes, failedCount, lazyFilterMod, loadFastFilterRulesMod, redactSecrets, normalized, outputMode, baseCwd) {",
+    "  let totalCheckRawBytes = 0;",
+    "  for (const { skippedForBudget, result } of outcomes) {",
+    "    if (skippedForBudget || result.error) continue;",
+    '    const rawOut = (result.stdout || "").replace(/\\r\\n/g, "\\n");',
+    '    const rawErr = (result.stderr || "").replace(/\\r\\n/g, "\\n");',
+    '    const combinedRaw = rawOut + (rawErr ? (rawOut && !rawOut.endsWith("\\n") ? "\\n" : "") + rawErr : "");',
+    '    totalCheckRawBytes += Buffer.byteLength(combinedRaw, "utf8");',
+    "  }",
+    "  const checkPathSummary = redactSecrets(normalized);",
+    "  return {",
+    "    telemetry: {",
+    "      key: outputMode,",
+    "      path: checkPathSummary,",
+    "      worktree: baseCwd,",
+    "      rawBytes: totalCheckRawBytes,",
+    "      ok: failedCount === 0 ? 1 : 0",
+    "    }",
+    "  };",
+    "}"
+  ]);
+
+  write("hooks/post-tool-use.mjs", [
+    "export function verificationCheckpoint(signal, worktree, redactSecrets, filterRules) {",
+    '  const redact = value => redactSecrets(String(value || "")).text;',
+    '  const excerpt = body => body && typeof filterRules?.extractFailureExcerpt === "function"',
+    '    ? filterRules.extractFailureExcerpt(redact(body)) : "";',
+    "  return excerpt(signal.body);",
+    "}"
+  ]);
+
+  write("hooks/pre-invocation.mjs", [
+    "export function evaluateCacheAlerts(diag, store, loopKey, getAlertMeta) {",
+    "  // 5. Doom-loop / edit<->fail oscillation convergence alert (fires once per escalation level, resets on convergence)",
+    "  const lw = diag.loopWatch;",
+    '  if (lw && (lw.status === "warn" || lw.status === "critical")) {',
+    "    return lw.status;",
+    "  }",
+    "  return null;",
+    "}"
+  ]);
+
+  write("context/lib/cache-analyzer.js", [
+    "const REAL_CODE_ERROR_TEXT_RE = /\\b(?:AssertionError|Traceback|TypeError|Error:)\\b/i;",
+    "const DEFAULT_CACHE_TTL_SEC = 300;",
+    "function hasRealCodeErrorInCleanedText(s) { return REAL_CODE_ERROR_TEXT_RE.test(s); }",
+    "function hasRealCodeErrorOutput(cleaned) {",
+    "  return hasRealCodeErrorInCleanedText(cleaned);",
+    "}",
+    "",
+    "function extractCheckErrorDetails(rawBody) {",
+    '  const redacted = String(rawBody || "");',
+    '  const lines = redacted.split(/\\r?\\n/).filter((l) => l.trim());',
+    "  let anchorIdx = lines.findIndex((l) => REAL_CODE_ERROR_TEXT_RE.test(l));",
+    "  const firstIdx = anchorIdx >= 0 ? anchorIdx : 0;",
+    "  const firstErrorLine = lines[firstIdx].trim().slice(0, 220);",
+    "",
+    "  const startIdx = Math.max(0, firstIdx - 1);",
+    "  const selected = [];",
+    "  let charBudget = 0;",
+    "  for (let idx = startIdx; idx < lines.length && selected.length < 10; idx++) {",
+    "    const line = lines[idx].slice(0, 260);",
+    "    selected.push(line);",
+    "  }",
+    '  return { firstErrorLine, errorExcerpt: selected.join("\\n") };',
+    "}",
+    "export function stubAnalyzer(fileOscState, pendingEditFiles, deferredBgPasses, epochBgFailedStep, recentCallWindow, checkSlots, checkHistory, completedTurns, latestCheck, options, subRaw, compRaw, stepIsSubagent, step, lastPlannerMs, explicitTtlSec, stepModel, currentModel, activeConfigModel, ttlStatus, loopStatus, repeatRate, maxRepeatCount, topRepeatedCall, editFailOscillations, loopReason, explicitHighReasoningSoftCompactRatio, f, shortTargetLabel, parseTimeMs, resolveModelProfile, computeCacheWarmth, redactSecrets, checkCommandPreview, isAdhocProbe, finalizeContextComposition, finalizeSubagentBreakdown, createEmptySubagentBreakdown) {",
+    "      let st = fileOscState.get(f);",
+    "      if (!st) {",
+    "        st = {",
+    "          label: shortTargetLabel(f, 36),",
+    "          failCycles: 1,",
+    "        };",
+    "      }",
+    "    if (stepIsSubagent) {",
+    "      subRaw.subagentTurns += 1;",
+    "    } else {",
+    "      subRaw.primaryTurns += 1;",
+    "    }",
+    "  // Evaluate doom-loop / oscillation watch from trailing tool window",
+    "  const windowSize = recentCallWindow.length;",
+    "  const oscillatingFiles = Array.from(fileOscState.values())",
+    "    .filter((st) => st.oscCount >= 2)",
+    "    .sort((a, b) => b.oscCount - a.oscCount || b.failCycles - a.failCycles)",
+    "    .slice(0, 3)",
+    "    .map((st) => st.label);",
+    "",
+    "  const loopWatch = {",
+    "    status: loopStatus,",
+    "    windowSize,",
+    "    repeatRate,",
+    "    maxRepeatCount,",
+    "    topRepeatedCall: maxRepeatCount >= 2 ? topRepeatedCall : null,",
+    "    editFailOscillations,",
+    "    oscillatingFiles,",
+    "    reason: loopReason",
+    "  };",
+    "  const compactAdvice = computeCacheWarmth({",
+    "    highReasoningSoftCompactRatio: explicitHighReasoningSoftCompactRatio",
+    "  });",
+    "",
+    "  const stripInternalCheckFields = (rec) => {",
+    '    if (!rec || typeof rec !== "object") return null;',
+    "    const { _identity, _batchIdentities, ...clean } = rec;",
+    "    if (clean.command) clean.command = checkCommandPreview(redactSecrets(clean.command).text, 140, clean.checkKey);",
+    "    return clean;",
+    "  };",
+    "  // Expiration is a projection, never proof that a failed command passed.",
+    "  const [first, second] = completedTurns;",
+    "  const unresolvedFailures = [];",
+    "  const checksByKind = {};",
+    "  for (const rec of checkSlots.values()) {",
+    '    if (rec.outcome === "fail") {',
+    "      const launched = parseTimeMs(rec.at);",
+    "      if (second && rec.stepIndex < first.index && launched != null && launched < first.start &&",
+    "          first.start < second.start && isAdhocProbe(rec)) {",
+    "        options.agedChecks?.set(rec.checkKey, { command: rec.command, name: rec.name, launched, before: first.start });",
+    "        if (rec === latestCheck) latestCheck = null;",
+    "        continue;",
+    "      }",
+    "      unresolvedFailures.push(stripInternalCheckFields(rec));",
+    "    }",
+    '    const k = rec.kind || "check";',
+    "    const cur = checksByKind[k];",
+    "    if (!cur) {",
+    "      checksByKind[k] = stripInternalCheckFields(rec);",
+    '    } else if (rec.outcome === "fail" && cur.outcome !== "fail") {',
+    "      checksByKind[k] = stripInternalCheckFields(rec);",
+    "    } else if (rec.outcome === cur.outcome && (rec.seq || 0) > (cur.seq || 0)) {",
+    "      checksByKind[k] = stripInternalCheckFields(rec);",
+    "    }",
+    "  }",
+    "  unresolvedFailures.sort((a, b) => b.seq - a.seq);",
+    "  const latestRealFailure = unresolvedFailures[0] || null;",
+    "  const effectiveLatestCheck = stripInternalCheckFields(latestCheck);",
+    "  const checkStatus = {",
+    "    latestCheck: effectiveLatestCheck,",
+    "    latestRealFailure: latestRealFailure ? { ...latestRealFailure } : null,",
+    "    unresolvedFailures,",
+    "    checksByKind,",
+    "    history: checkHistory.map((h) => stripInternalCheckFields(h)).filter(Boolean),",
+    "    hasConfirmedResult: Boolean(effectiveLatestCheck)",
+    "  };",
+    "  const hasActiveCheckIssue = Boolean(",
+    '    checkStatus.latestCheck?.outcome === "timeout" ||',
+    '      checkStatus.latestCheck?.outcome === "fail" ||',
+    "      checkStatus.unresolvedFailures.length > 0 ||",
+    "      editFailOscillations >= 2",
+    "  );",
+    "  const contextComposition = finalizeContextComposition(compRaw);",
+    "  const subagentBreakdown = finalizeSubagentBreakdown(subRaw, contextComposition.totalEstTokens);",
+    "  return { loopWatch, checkStatus, hasActiveCheckIssue, compactAdvice, subagentBreakdown };",
+    "}"
+  ]);
+
+  write("sidecars/dashboard/server.mjs", [
+    "import {",
+    "  createEmptySubagentBreakdown,",
+    "  deduplicateTranscriptSteps,",
+    "  DEFAULT_CACHE_TTL_SEC,",
+    "  findTranscriptForConversation,",
+    '} from "../../context/lib/cache-analyzer.js";',
+    "function refreshWallClockTtl(diag, currentContextTokens, idleSeconds, safeTtl, ttlRemainingSec, highReasoningSoftCompactRatio, MIN_CACHEABLE_CONTEXT_TOKENS, computeCacheWarmth, isHighReasoningModel) {",
+    '  let ttlStatus = "warm";',
+    "  if (true) {",
+    '    if (idleSeconds >= safeTtl) ttlStatus = "expired";',
+    '    else if (ttlRemainingSec <= 60) ttlStatus = "expiring";',
+    '    else ttlStatus = "warm";',
+    "  }",
+    "  const { cacheTemperature, compactAdvice } = computeCacheWarmth({",
+    "    currentContextTokens,",
+    "    idleSeconds,",
+    "    ttlSec: safeTtl,",
+    "    minCacheableTokens: diag.minCacheableTokens || MIN_CACHEABLE_CONTEXT_TOKENS,",
+    "    softCompactTokens: diag.softCompactTokens || 100000,",
+    "    hardCompactTokens: diag.hardCompactTokens || 150000,",
+    "    coldCompactTokens: diag.coldCompactTokens || 60000,",
+    "    delayHotMinTokens: diag.delayHotMinTokens || 30000,",
+    "    compactionCount: diag.compactionCount || 0,",
+    "    postCompactRetentionRatio: diag.postCompactRetentionRatio ?? null,",
+    '    loopCritical: diag?.loopWatch?.status === "critical",',
+    '    highReasoning: isHighReasoningModel(diag.currentModel || diag.modelProfile?.id || ""),',
+    "    thinkingCostSharePct: diag.thinkingCostSharePct || 0,",
+    "    effectiveInputWindowTokens:",
+    "      diag.modelProfile?.effectiveInputWindowTokens || diag.modelProfile?.windowTokens || 0,",
+    "    highReasoningSoftCompactRatio",
+    "  });",
+    "  const hasActiveCheckIssue = Boolean(",
+    '    diag?.checkStatus?.latestCheck?.outcome === "timeout" ||',
+    '      diag?.checkStatus?.latestCheck?.outcome === "fail" ||',
+    "      (Array.isArray(diag?.checkStatus?.unresolvedFailures) && diag.checkStatus.unresolvedFailures.length > 0) ||",
+    "      (diag?.loopWatch?.editFailOscillations || 0) >= 2",
+    "  );",
+    "  const effectiveCompactAdvice =",
+    '    compactAdvice === "delay_hot_cache" && hasActiveCheckIssue ? "none" : compactAdvice;',
+    "  return {",
+    "    ...diag,",
+    "    cacheTtlSec: safeTtl,",
+    "    ttlStatus,",
+    "    cacheTemperature,",
+    "    effectiveCompactAdvice",
+    "  };",
+    "}",
+    "function sanitizeCheckRecord(rec, allowRawExcerpts = false) {",
+    "  const copy = {};",
+    "  if (allowRawExcerpts) {",
+    '    copy.firstErrorLine = typeof rec.firstErrorLine === "string" ? rec.firstErrorLine : "";',
+    '    copy.errorExcerpt = typeof rec.errorExcerpt === "string" ? rec.errorExcerpt : "";',
+    "  } else {",
+    '    copy.firstErrorLine = "";',
+    '    copy.errorExcerpt = "";',
+    "  }",
+    "  return copy;",
+    "}",
+    "export { refreshWallClockTtl, sanitizeCheckRecord, createEmptySubagentBreakdown, deduplicateTranscriptSteps, DEFAULT_CACHE_TTL_SEC, findTranscriptForConversation };"
+  ]);
+
+  write("sidecars/dashboard/ui/app.js", [
+    "(() => {",
+    "    function buildDummy() {",
+    "      return {",
+    "        hasConfirmedResult: true",
+    "      };",
+    "    }",
+    "",
+    "    function resolvePanelGuidanceState(kvInput = cachedKv, resumeInput = cachedResume) {",
+    "      const kv = kvInput;",
+    "      const hasTx = Boolean(kv);",
+    "      const latestRealFailure = null;",
+    "      const latestCheck = null;",
+    "      const unresolvedFailures = [];",
+    "      const hasRealFailure = false;",
+    "      const lw = kv?.loopWatch || null;",
+    "      const oscCount = Number(lw?.editFailOscillations || 0);",
+    "      const oscFile =",
+    "        (Array.isArray(lw?.oscillatingFiles) && lw.oscillatingFiles[0]) ||",
+    "        (Array.isArray(latestRealFailure?.files) && latestRealFailure.files[0]) ||",
+    "        '';",
+    "      const isCritical = Boolean(hasTx && kv.watermark === 'critical');",
+    "      if (hasRealFailure) {",
+    "        const failDetail =",
+    "          latestRealFailure ||",
+    "          (latestCheck?.outcome === 'fail' ? latestCheck : null) || {",
+    "            name: oscFile || 'check',",
+    "            command: '',",
+    "            exitCode: 1,",
+    "            firstErrorLine: '',",
+    "            errorExcerpt: '',",
+    "            files: oscFile ? [oscFile] : []",
+    "          };",
+    "        return failDetail;",
+    "      }",
+    "      return { isCritical, oscCount, oscFile, resumeInput };",
+    "    }",
+    "    function renderErrorViewer(detail, preEl, t) {",
+    "      if (preEl) {",
+    "        const excerpt =",
+    "          (typeof detail.errorExcerpt === 'string' && detail.errorExcerpt.trim()) ||",
+    "          (typeof detail.firstErrorLine === 'string' && detail.firstErrorLine.trim()) ||",
+    "          '';",
+    "        preEl.textContent =",
+    "          excerpt ||",
+    "          (detail.missingDetails",
+    "            ? t('errorViewerMissingDetails', { n: Math.max(1, Number(detail.missingFailureCount || 1)) })",
+    "            : typeof detail.exitCode === 'number' && Number.isFinite(detail.exitCode)",
+    "              ? t('errorViewerNoExcerpt', { code: detail.exitCode })",
+    "              : t('errorViewerNoExcerptNoCode'));",
+    "      }",
+    "    }",
+    "    function renderPanel(kv, isMultiSessionKv, renderContextComposition) {",
+    "      renderContextComposition(",
+    "        kv.contextComposition,",
+    "        kv.subagentBreakdown,",
+    "        isMultiSessionKv ? null : kv.currentContextTokens",
+    "      );",
+    "",
+    "      const lw = kv.loopWatch;",
+    "      return { lw, buildDummy, resolvePanelGuidanceState, renderErrorViewer };",
+    "    }",
+    "    return renderPanel;",
+    "})();"
+  ]);
+}
+
+test("patch-diagnostics.mjs patches cleanly, fixes all 3 bugs, reverts byte-for-byte, and fails closed", async () => {
+  const script = path.resolve("scripts/patch-diagnostics.mjs");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-saver-diag-test-"));
+  const relFiles = [
+    "hooks/filter-rules.mjs",
+    "fast/mcp-server.mjs",
+    "hooks/post-tool-use.mjs",
+    "hooks/pre-invocation.mjs",
+    "context/lib/cache-analyzer.js",
+    "sidecars/dashboard/server.mjs",
+    "sidecars/dashboard/ui/app.js"
+  ];
+
+  try {
+    for (const { name, eol } of [
+      { name: "lf", eol: "\n" },
+      { name: "crlf", eol: "\r\n" }
+    ]) {
+      const dir = path.join(tmp, name);
+      makeDiagnosticsFixtureTree(dir, eol);
+      const originals = new Map(
+        relFiles.map((rel) => [rel, fs.readFileSync(path.join(dir, ...rel.split("/")), "utf8")])
+      );
+
+      const apply1 = spawnSync(process.execPath, [script, "--dir", dir], { encoding: "utf8" });
+      assert.equal(apply1.status, 0, `${name} apply1 stderr: ${apply1.stderr}`);
+      assert.match(apply1.stdout, /patched 7 file\(s\)/);
+
+      // Idempotent second apply
+      const apply2 = spawnSync(process.execPath, [script, "--dir", dir], { encoding: "utf8" });
+      assert.equal(apply2.status, 0, `${name} apply2 stderr: ${apply2.stderr}`);
+      assert.match(apply2.stdout, /already patched \(7\/7 files verified\)/);
+
+      if (name === "lf") {
+        // Behavioral proof for all 3 fixes
+        const filterMod = await import(`${pathToFileURL(path.join(dir, "hooks", "filter-rules.mjs")).href}?v=${Date.now()}`);
+        const dirTree = "lib\nnode_modules\nAPI_REFERENCE.md\npackage.json\nrun.js\nSKILL.md\n";
+        assert.equal(filterMod.isDirectoryListingOutput(dirTree), true);
+        assert.equal(filterMod.extractDiagnosticFailureText("", dirTree), "");
+        assert.match(
+          filterMod.extractDiagnosticFailureText("AssertionError: expected 200 got 500", dirTree),
+          /AssertionError: expected 200 got 500/
+        );
+
+        const analyzerMod = await import(
+          `${pathToFileURL(path.join(dir, "context", "lib", "cache-analyzer.js")).href}?v=${Date.now()}`
+        );
+        assert.equal(
+          analyzerMod.checkMatchesTargetFile({ files: ["tests/test_implementation_app.py"] }, "tests/test_implementation_app.py"),
+          true
+        );
+        assert.equal(
+          analyzerMod.checkMatchesTargetFile({ files: ["download-site/deployment.md"] }, "tests/test_implementation_app.py"),
+          false
+        );
+        assert.deepEqual(analyzerMod.extractCheckErrorDetails(dirTree), { firstErrorLine: "", errorExcerpt: "" });
+        const resetLw = analyzerMod.createResetLoopWatch("ttl_expired");
+        assert.equal(resetLw.editFailOscillations, 0);
+        assert.equal(resetLw.resetReason, "ttl_expired");
+
+        // Zero "agy-saver" strings leaked into app.js / server.mjs
+        for (const cleanFile of ["sidecars/dashboard/ui/app.js", "sidecars/dashboard/server.mjs"]) {
+          assert.equal(fs.readFileSync(path.join(dir, ...cleanFile.split("/")), "utf8").includes("agy-saver"), false);
+        }
+      }
+
+      // Byte-for-byte revert
+      const revert1 = spawnSync(process.execPath, [script, "--revert", "--dir", dir], { encoding: "utf8" });
+      assert.equal(revert1.status, 0, `${name} revert1 stderr: ${revert1.stderr}`);
+      for (const rel of relFiles) {
+        assert.equal(
+          fs.readFileSync(path.join(dir, ...rel.split("/")), "utf8"),
+          originals.get(rel),
+          `${name} revert mismatch in ${rel}`
+        );
+      }
+    }
+
+    // Missing anchor fails closed without modifying any of the 7 files
+    const brokenDir = path.join(tmp, "broken");
+    makeDiagnosticsFixtureTree(brokenDir, "\n");
+    fs.writeFileSync(path.join(brokenDir, "sidecars", "dashboard", "ui", "app.js"), "// missing anchors\n", "utf8");
+    const origFilter = fs.readFileSync(path.join(brokenDir, "hooks", "filter-rules.mjs"), "utf8");
+    const runBroken = spawnSync(process.execPath, [script, "--dir", brokenDir], { encoding: "utf8" });
+    assert.equal(runBroken.status, 1);
+    assert.match(runBroken.stderr, /Anchor not found/);
+    assert.equal(fs.readFileSync(path.join(brokenDir, "hooks", "filter-rules.mjs"), "utf8"), origFilter);
+
+    // Invalid flags fail closed
+    assert.equal(spawnSync(process.execPath, [script, "--bogus"], { encoding: "utf8" }).status, 1);
+    assert.equal(spawnSync(process.execPath, [script, "--dir"], { encoding: "utf8" }).status, 1);
+    assert.equal(spawnSync(process.execPath, [script, "--dir", "--revert"], { encoding: "utf8" }).status, 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

@@ -15,15 +15,17 @@ Auditing 30 days of local Antigravity transcripts (`839` sessions, `33,445` turn
 | **TTL cache warming** | `ttlKeepalive: false` *(manual **Warm 1x**)* | Baseline prompt-cache hit rate is already `92.2%–92.5%`, and `76–78%` of `300–480s` pauses stay warm naturally. Blind 1x auto-warm wasted `88.6%` of pings and ran `-0.88%` net negative on Claude. Click **Warm 1x** in the sidebar before `4–8 min` breaks on `100k+` Gemini chats. |
 | **`agy-fast` CLI-only shims** | `~/.agy-fast-cli/` + `~/.local/bin/agy-fast-mcp.{ps1,cmd}` | Antigravity strips MCP plugins from `/swarm` workers (`88.7%` of sessions). Installing `agy-fast` CLI-only gives workers 11-language `--cli outline --skeleton`, `search`, `edit`, and failure-first `check` with zero duplicate MCP server or Turn-0 schema tax. |
 | **`Gemini Helium` overlay** | `scripts/patch-helium.mjs` | Adds `gemini-helium-*` (`512k` / `1M` window, `95%` cache discount, `$1.50/$7.50` per 1M, `2,050`-token tail delta) so Helium chats stop falling back to `default-200k`. Auto-skips once upstream supports Helium natively. |
+| **Diagnostics & TTL overlay** | `scripts/patch-diagnostics.mjs` | Fixes 3 `agy-dart` dashboard/hook bugs idempotently: binds `OSCILLATION` alerts strictly to the matching file/session error, captures real exit-1 stderr/diagnostics while stripping raw stdout directory trees, and resets stale oscillation & per-cycle subagent counters on TTL expiry (preserving lifetime savings). |
 
 ## Install Steps & Calm UI Dashboard Overlay
 
-Both installers run the same `1/5`–`5/5` flow:
-1. `1/5` Install stock `agy-dart` in `--mode no-read-hook --tool-loading fast-eager` (plus SHA-256 verified `rg.exe` on Windows x64 unless `-SkipRg`).
-2. `2/5` Tune `~/.agy-dart/config.json` (`toolLoading: "fast-eager"`, `cliFilter: false`, `ttlKeepalive: false`, `cacheWatchInlineAlerts: false`).
-3. `3/5` Apply the idempotent Gemini Helium profile overlay (`scripts/patch-helium.mjs`).
-4. `4/5` Apply the idempotent Calm UI dashboard overlay (`scripts/patch-dashboard-ui.mjs`) to `index.html` and `ui/styles.css` only — zero edits to `app.js`, `i18n.js`, `server.mjs`, or `.agy-dart-runtime.json`.
-5. `5/5` Install standalone `agy-fast` CLI-only shims (`~/.agy-fast-cli/` + `~/.local/bin/agy-fast-mcp*`) for `/swarm` workers.
+Both installers run the same `1/6`–`6/6` flow:
+1. `1/6` Install stock `agy-dart` in `--mode no-read-hook --tool-loading fast-eager` (plus SHA-256 verified `rg.exe` on Windows x64 unless `-SkipRg`).
+2. `2/6` Tune `~/.agy-dart/config.json` (`toolLoading: "fast-eager"`, `cliFilter: false`, `ttlKeepalive: false`, `cacheWatchInlineAlerts: false`).
+3. `3/6` Apply the idempotent Gemini Helium profile overlay (`scripts/patch-helium.mjs`).
+4. `4/6` Apply the idempotent diagnostics & TTL reset overlay (`scripts/patch-diagnostics.mjs`) fixing oscillation-to-file error binding, exit-1 stderr capture, and expired-TTL counter resets.
+5. `5/6` Apply the idempotent Calm UI dashboard overlay (`scripts/patch-dashboard-ui.mjs`) to `index.html` and `ui/styles.css` only — zero Calm UI edits to `app.js`, `i18n.js`, `server.mjs`, or `.agy-dart-runtime.json`.
+6. `6/6` Install standalone `agy-fast` CLI-only shims (`~/.agy-fast-cli/` + `~/.local/bin/agy-fast-mcp*`) for `/swarm` workers.
 
 Calm UI keeps Dynamic Island (`?frameless=1`) and Popout Mini Window (`?popout=1`) untouched, collapses default-open accordions behind a single **Tools** toggle, and hides 15 hazardous/destructive/patch-overwriting controls (plus `resetExemptions()` and the `code` category chip) in both Simple and Tools modes:
 
@@ -60,11 +62,12 @@ Reload Antigravity after installation and open a new chat. `agy-dart` runs globa
 # Upgrade agy-dart cleanly (since in-panel "Update Now" is hidden by Calm UI)
 .\install.ps1 -LatestDart
 
-# Re-apply Helium + Calm UI overlays after updating agy-dart
+# Re-apply Helium + diagnostics + Calm UI overlays after updating agy-dart
 .\install.ps1 -Repatch
-# (or via npm in a cloned repo): npm run repatch | npm run repatch:ui | npm run revert-ui
+# (or via npm in a cloned repo): npm run repatch | npm run repatch:diagnostics | npm run repatch:ui | npm run revert-diagnostics | npm run revert-ui
 # (or without cloning):
 node "$env:USERPROFILE\.agy-saver\patch-helium.mjs"
+node "$env:USERPROFILE\.agy-saver\patch-diagnostics.mjs"
 node "$env:USERPROFILE\.agy-saver\patch-dashboard-ui.mjs"
 
 # Revert only the Calm UI dashboard overlay back to stock byte-for-byte
@@ -85,8 +88,8 @@ node "$env:USERPROFILE\.agy-saver\patch-dashboard-ui.mjs"
 
 ### Optional Install Flags
 
-- **Windows (`install.ps1`)**: `-AgyDartTag <tag>`, `-AgyFastTag <tag>`, `-LatestDart` (resolve latest `agy-dart` release tag instead of pinned `v1.22.8`), `-SkipRg`, `-SkipCli`, `-SkipHeliumPatch` (alias `-SkipHelium`), `-SkipCalmUi`, `-AutoWarm`, `-Repatch`, `-RevertUi`, `-Verify`, `-Report`, `-Uninstall`
-- **macOS / Linux (`install.sh`)**: `--dart-tag <tag>`, `--fast-tag <tag>`, `--latest-dart`, `--skip-cli`, `--skip-helium`, `--skip-calm-ui`, `--auto-warm`, `--repatch`, `--revert-ui`, `--verify`, `--report`, `--uninstall` *(upstream `--install-rg` / `-SkipRg` is Windows x64-only)*
+- **Windows (`install.ps1`)**: `-AgyDartTag <tag>`, `-AgyFastTag <tag>`, `-LatestDart` (resolve latest `agy-dart` release tag instead of pinned `v1.22.8`), `-SkipRg`, `-SkipCli`, `-SkipHeliumPatch` (alias `-SkipHelium`), `-SkipDiagnostics`, `-SkipCalmUi`, `-AutoWarm`, `-Repatch`, `-RevertDiagnostics`, `-RevertUi`, `-Verify`, `-Report`, `-Uninstall`
+- **macOS / Linux (`install.sh`)**: `--dart-tag <tag>`, `--fast-tag <tag>`, `--latest-dart`, `--skip-cli`, `--skip-helium`, `--skip-diagnostics`, `--skip-calm-ui`, `--auto-warm`, `--repatch`, `--revert-diagnostics`, `--revert-ui`, `--verify`, `--report`, `--uninstall` *(upstream `--install-rg` / `-SkipRg` is Windows x64-only)*
 
 ## Offline Savings Report (`scripts/savings-report.mjs`)
 
